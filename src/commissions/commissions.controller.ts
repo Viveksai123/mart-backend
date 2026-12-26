@@ -9,6 +9,7 @@ import { AuthUser } from '../common/types';
 import { round2, toNum } from '../common/utils';
 import { PrismaService } from '../prisma/prisma.service';
 import { CommissionEngine } from './commission-engine.service';
+import { ci, pageArgs, paged } from '../common/paging';
 
 class RuleDto {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(20) ratePercent?: number | null;
@@ -122,13 +123,20 @@ export class CommissionsController {
   // ───── Admin / Accounts ─────
   @Roles(Role.ACCOUNTS_MANAGER)
   @Get('ledger')
-  ledger(@Query('status') status?: LedgerStatus, @Query('userId') userId?: string, @Query('type') type?: CommissionType) {
-    return this.prisma.commissionLedger.findMany({
-      where: { status: status || undefined, userId: userId || undefined, type: type || undefined },
+  ledger(
+    @Query('status') status?: LedgerStatus, @Query('userId') userId?: string, @Query('type') type?: CommissionType,
+    @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string,
+  ) {
+    const where: Prisma.CommissionLedgerWhereInput = {
+      status: status || undefined, userId: userId || undefined, type: type || undefined,
+      ...(q ? { OR: [{ user: { name: ci(q) } }, { user: { email: ci(q) } }, { user: { referralCode: ci(q) } }, { order: { orderNo: ci(q) } }, { note: ci(q) }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.commissionLedger.count({ where }), (w) => this.prisma.commissionLedger.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
-      take: 500,
       include: { user: { select: { name: true, email: true, role: true, referralCode: true } }, order: { select: { orderNo: true, status: true } } },
-    });
+    }), 500);
   }
 
   @Roles(Role.ACCOUNTS_MANAGER)
@@ -168,11 +176,17 @@ export class CommissionsController {
 
   @Roles(Role.ACCOUNTS_MANAGER)
   @Get('service-fees')
-  serviceFees() {
-    return this.prisma.serviceFee.findMany({
+  serviceFees(@Query('status') status?: LedgerStatus, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.ServiceFeeWhereInput = {
+      status: status || undefined,
+      ...(q ? { OR: [{ user: { name: ci(q) } }, { user: { email: ci(q) } }, { description: ci(q) }, { period: ci(q) }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.serviceFee.count({ where }), (w) => this.prisma.serviceFee.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
       include: { user: { select: { name: true, email: true, role: true } } },
-    });
+    }));
   }
 
   @Roles(Role.ACCOUNTS_MANAGER)
@@ -185,12 +199,17 @@ export class CommissionsController {
 
   @Roles(Role.ACCOUNTS_MANAGER)
   @Get('payouts')
-  payouts(@Query('status') status?: PayoutStatus) {
-    return this.prisma.payout.findMany({
-      where: { status: status || undefined },
+  payouts(@Query('status') status?: PayoutStatus, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.PayoutWhereInput = {
+      status: status || undefined,
+      ...(q ? { OR: [{ user: { name: ci(q) } }, { user: { email: ci(q) } }, { user: { phone: ci(q) } }, { upiId: ci(q) }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.payout.count({ where }), (w) => this.prisma.payout.findMany({
+      where,
+      ...w,
       orderBy: { requestedAt: 'desc' },
       include: { user: { select: { name: true, email: true, role: true, phone: true, referralCode: true } } },
-    });
+    }));
   }
 
   @Roles(Role.ACCOUNTS_MANAGER)

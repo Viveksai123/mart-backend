@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus, Role } from '@prisma/client';
+import { DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus, Prisma, Role } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsBoolean, IsDateString, IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
@@ -8,6 +8,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types';
 import { OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ci, pageArgs, paged } from '../common/paging';
 
 class AssignDto {
   @IsString() partnerId!: string;
@@ -41,17 +42,25 @@ export class DeliveriesController {
 
   @Roles(Role.WAREHOUSE_MANAGER)
   @Get()
-  async all(@CurrentUser() u: AuthUser) {
+  async all(
+    @CurrentUser() u: AuthUser, @Query('status') status?: DeliveryStatus, @Query('q') q?: string,
+    @Query('page') page?: string, @Query('pageSize') pageSize?: string,
+  ) {
     const me = await this.prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { warehouseId: true } });
-    return this.prisma.delivery.findMany({
-      where: u.role === Role.WAREHOUSE_MANAGER && me.warehouseId ? { order: { warehouseId: me.warehouseId } } : {},
+    const where: Prisma.DeliveryWhereInput = {
+      ...(u.role === Role.WAREHOUSE_MANAGER && me.warehouseId ? { order: { warehouseId: me.warehouseId } } : {}),
+      status: status || undefined,
+      ...(q ? { OR: [{ order: { orderNo: ci(q) } }, { order: { customerName: ci(q) } }, { order: { phone: ci(q) } }, { partner: { name: ci(q) } }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.delivery.count({ where }), (w) => this.prisma.delivery.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
-      take: 300,
       include: {
         partner: { select: { name: true, phone: true } },
         order: { select: { orderNo: true, customerName: true, addressLine: true, status: true, total: true, latitude: true, longitude: true, zone: { select: { name: true } }, warehouse: { select: { code: true } } } },
       },
-    });
+    }), 300);
   }
 
   @Roles(Role.DELIVERY_PARTNER)

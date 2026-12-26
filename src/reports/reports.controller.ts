@@ -18,7 +18,7 @@ export class ReportsController {
     const scope = await this.orders.scope(u);
     const since = new Date(Date.now() - days * 864e5);
     since.setHours(0, 0, 0, 0);
-    const valid: Prisma.OrderWhereInput = { AND: [scope, { status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] } }] };
+    const valid: Prisma.OrderWhereInput = { AND: [scope, { status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED, OrderStatus.PAYMENT_REVIEW] } }] };
 
     const [revenue, byStatus, pendingPayments, customers, recent, topItems, lowStock, openComplaints, pendingPayouts] = await Promise.all([
       this.prisma.order.aggregate({ where: { AND: [valid, { paymentStatus: PaymentStatus.PAID }] }, _sum: { total: true }, _count: true }),

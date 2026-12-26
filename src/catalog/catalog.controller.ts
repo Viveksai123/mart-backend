@@ -8,6 +8,7 @@ import { AuthUser } from '../common/types';
 import { randomCode } from '../common/utils';
 import { PrismaService } from '../prisma/prisma.service';
 import { CategoryDto, ProductDto, UpdateProductDto } from './catalog.dto';
+import { ci, pageArgs, paged } from '../common/paging';
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
@@ -54,10 +55,14 @@ export class CatalogController {
   // ───── Products ─────
   @Public()
   @Get('products')
-  products(@Query('q') q?: string, @Query('category') category?: string, @Query('all') all?: string) {
+  products(
+    @Query('q') q?: string, @Query('category') category?: string, @Query('all') all?: string,
+    @Query('categoryId') categoryId?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string,
+  ) {
     const where: Prisma.ProductWhereInput = {};
     if (all !== '1') where.isActive = true;
     if (category) where.category = { slug: category };
+    if (categoryId) where.categoryId = categoryId;
     if (q)
       where.OR = [
         { name: { contains: q, mode: 'insensitive' } },
@@ -65,11 +70,12 @@ export class CatalogController {
         { sku: { equals: q.toUpperCase() } },
         { barcode: { equals: q } },
       ];
-    return this.prisma.product.findMany({
+    return paged(pageArgs(page, pageSize), () => this.prisma.product.count({ where }), (w) => this.prisma.product.findMany({
       where,
+      ...w,
       include: { category: { select: { id: true, name: true, nameTe: true, slug: true } } },
       orderBy: [{ category: { sortOrder: 'asc' } }, { name: 'asc' }],
-    });
+    }));
   }
 
   @Public()

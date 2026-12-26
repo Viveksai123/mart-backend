@@ -1,6 +1,6 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { PurchaseOrderStatus, Role, StockMovementType } from '@prisma/client';
+import { Prisma, PurchaseOrderStatus, Role, StockMovementType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsInt, IsNumber, IsOptional, IsString, Length, Min, ValidateNested,
@@ -11,6 +11,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types';
 import { makeOrderNo, round2 } from '../common/utils';
 import { PrismaService } from '../prisma/prisma.service';
+import { ci, pageArgs, paged } from '../common/paging';
 
 class SupplierDto {
   @IsString() @Length(2, 120) name!: string;
@@ -72,11 +73,14 @@ export class InventoryController {
 
   // ───── Purchase orders ─────
   @Get('purchase-orders')
-  purchaseOrders() {
-    return this.prisma.purchaseOrder.findMany({
+  purchaseOrders(@Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.PurchaseOrderWhereInput = q ? { OR: [{ poNumber: ci(q) }, { supplier: { name: ci(q) } }, { items: { some: { product: { name: ci(q) } } } }] } : {};
+    return paged(pageArgs(page, pageSize), () => this.prisma.purchaseOrder.count({ where }), (w) => this.prisma.purchaseOrder.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
       include: { supplier: { select: { name: true } }, items: { include: { product: { select: { name: true, unit: true } } } } },
-    });
+    }));
   }
 
   @Post('purchase-orders')
@@ -160,23 +164,31 @@ export class InventoryController {
   }
 
   @Get('batches')
-  batches(@Query('productId') productId?: string) {
-    return this.prisma.inventoryBatch.findMany({
-      where: { productId: productId || undefined },
+  batches(@Query('productId') productId?: string, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.InventoryBatchWhereInput = {
+      productId: productId || undefined,
+      ...(q ? { OR: [{ product: { name: ci(q) } }, { batchNo: ci(q) }, { supplier: { name: ci(q) } }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.inventoryBatch.count({ where }), (w) => this.prisma.inventoryBatch.findMany({
+      where,
+      ...w,
       orderBy: { receivedAt: 'desc' },
-      take: 300,
       include: { product: { select: { name: true, unit: true } }, supplier: { select: { name: true } } },
-    });
+    }), 300);
   }
 
   @Get('movements')
-  movements(@Query('productId') productId?: string) {
-    return this.prisma.stockMovement.findMany({
-      where: { productId: productId || undefined },
+  movements(@Query('productId') productId?: string, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.StockMovementWhereInput = {
+      productId: productId || undefined,
+      ...(q ? { OR: [{ product: { name: ci(q) } }, { reason: ci(q) }, { refId: ci(q) }, { user: { name: ci(q) } }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.stockMovement.count({ where }), (w) => this.prisma.stockMovement.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
-      take: 300,
       include: { product: { select: { name: true, unit: true } }, user: { select: { name: true } } },
-    });
+    }), 300);
   }
 
   /** Manual stock in / out / adjust (e.g. barcode scan at the counter, damaged goods) */

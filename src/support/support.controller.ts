@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Get, NotFoundException, Param, Patch, Post } from '@nestjs/common';
-import { ComplaintStatus, OrderStatus, PaymentStatus, ReturnStatus, Role, StockMovementType } from '@prisma/client';
+import { BadRequestException, Body, Controller, Get, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
+import { ComplaintStatus, OrderStatus, PaymentStatus, Prisma, ReturnStatus, Role, StockMovementType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsEnum, IsNumber, IsOptional, IsString, Length, Min } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
@@ -10,6 +10,7 @@ import { AuthUser } from '../common/types';
 import { toNum } from '../common/utils';
 import { OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ci, pageArgs, paged } from '../common/paging';
 
 class ReturnDto {
   @IsString() orderId!: string;
@@ -61,11 +62,17 @@ export class SupportController {
 
   @Roles(Role.WAREHOUSE_MANAGER, Role.ACCOUNTS_MANAGER)
   @Get('returns')
-  returns() {
-    return this.prisma.return.findMany({
+  returns(@Query('status') status?: ReturnStatus, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.ReturnWhereInput = {
+      status: status || undefined,
+      ...(q ? { OR: [{ order: { orderNo: ci(q) } }, { user: { name: ci(q) } }, { user: { phone: ci(q) } }, { reason: ci(q) }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.return.count({ where }), (w) => this.prisma.return.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
       include: { order: { select: { orderNo: true, total: true, paymentMethod: true } }, user: { select: { name: true, phone: true } } },
-    });
+    }));
   }
 
   /** APPROVED = accept & take stock back; REFUNDED = money returned (order RETURNED, commission reversed) */
@@ -112,11 +119,17 @@ export class SupportController {
 
   @Roles(Role.SUPER_ADMIN, Role.WAREHOUSE_MANAGER, Role.ACCOUNTS_MANAGER, Role.DISTRICT_MANAGER)
   @Get('complaints')
-  complaints() {
-    return this.prisma.complaint.findMany({
+  complaints(@Query('status') status?: ComplaintStatus, @Query('q') q?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    const where: Prisma.ComplaintWhereInput = {
+      status: status || undefined,
+      ...(q ? { OR: [{ subject: ci(q) }, { message: ci(q) }, { order: { orderNo: ci(q) } }, { user: { name: ci(q) } }, { user: { phone: ci(q) } }, { user: { email: ci(q) } }] } : {}),
+    };
+    return paged(pageArgs(page, pageSize), () => this.prisma.complaint.count({ where }), (w) => this.prisma.complaint.findMany({
+      where,
+      ...w,
       orderBy: { createdAt: 'desc' },
       include: { order: { select: { orderNo: true } }, user: { select: { name: true, phone: true, email: true } } },
-    });
+    }));
   }
 
   @Roles(Role.SUPER_ADMIN, Role.WAREHOUSE_MANAGER, Role.ACCOUNTS_MANAGER, Role.DISTRICT_MANAGER)

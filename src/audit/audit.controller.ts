@@ -9,7 +9,10 @@ export class AuditController {
   constructor(private audit: AuditService) {}
 
   @Get()
-  list(@Query('entity') entity?: string, @Query('take') take?: string, @Query('skip') skip?: string) {
-    return this.audit.list({ entity, take: take ? +take : undefined, skip: skip ? +skip : undefined });
+  list(
+    @Query('entity') entity?: string, @Query('q') q?: string, @Query('take') take?: string, @Query('skip') skip?: string,
+    @Query('page') page?: string, @Query('pageSize') pageSize?: string,
+  ) {
+    return this.audit.list({ entity, q, take: take ? +take : undefined, skip: skip ? +skip : undefined, page, pageSize });
   }
 }

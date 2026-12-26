@@ -91,7 +91,7 @@ export class ExportsController {
     wb.created = new Date();
 
     // Summary first so it opens on top
-    const live = orders.filter((o) => o.status !== OrderStatus.CANCELLED && o.status !== OrderStatus.RETURNED);
+    const live = orders.filter((o) => o.status !== OrderStatus.CANCELLED && o.status !== OrderStatus.RETURNED && o.status !== OrderStatus.PAYMENT_REVIEW);
     const sum = (list: typeof orders, k: 'total' | 'deliveryFee' | 'discount' | 'subtotal') => list.reduce((s, o) => s + toNum(o[k]), 0);
     addSheet(wb, 'Summary', [{ header: 'Measure', key: 'k', width: 34 }, { header: 'Value', key: 'v', width: 18 }], [
       { k: 'Period', v: `${from || 'start'} to ${to || 'today'}` },

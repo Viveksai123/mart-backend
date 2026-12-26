@@ -63,11 +63,12 @@ export class InvoiceService {
     try {
       const o = await this.prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { user: { select: { email: true } } } });
       const site = process.env.FRONTEND_URL || '';
-      await this.mail.send(o.user.email, `Order ${o.orderNo} received – Mana Family Mart`, `
+      const review = o.status === 'PAYMENT_REVIEW';
+      await this.mail.send(o.user.email, review ? `Payment received for ${o.orderNo} – under review` : `Order ${o.orderNo} received – Mana Family Mart`, `
         <div style="font-family:Arial,sans-serif;color:#18291f;max-width:560px">
           <h2 style="color:#124d3a;margin:0 0 8px">Thank you, ${esc(o.customerName)}!</h2>
-          <p>We received your order <b>${esc(o.orderNo)}</b> for <b>${inr(o.total)}</b>.</p>
-          ${o.paymentMethod === 'UPI' ? '<p>Please pay by UPI and enter the 12-digit UTR number on the order page. Our team verifies every payment, then emails your invoice.</p>' : '<p>You will receive your invoice after delivery.</p>'}
+          <p>${review ? 'Payment request' : 'Order'} <b>${esc(o.orderNo)}</b> for <b>${inr(o.total)}</b>.</p>
+          ${review ? '<p>We received your UPI payment details (UTR and screenshot). Our accounts team checks every payment. Once it is approved your order is confirmed and we email your invoice.</p>' : o.paymentMethod === 'UPI' ? '<p>Please pay by UPI and send the UTR number and screenshot on the order page.</p>' : '<p>You will receive your invoice after delivery.</p>'}
           ${site ? `<p><a href="${esc(site)}/orders/${esc(o.id)}" style="background:#124d3a;color:#fff;padding:10px 16px;border-radius:10px;text-decoration:none;display:inline-block">View your order</a></p>` : ''}
           <p style="color:#6b7280;font-size:12px">Mana Family Mart · Together we buy. Together we save.</p>
         </div>`);

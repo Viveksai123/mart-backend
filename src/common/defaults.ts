@@ -1,0 +1,48 @@
+/**
+ * Default ("seed") catalog. Shared by prisma/seed.ts and the admin "Clear data" tool,
+ * which never deletes these categories/products.
+ */
+export const categories = [
+  { name: 'Rice & Grains', nameTe: 'బియ్యం & ధాన్యాలు', slug: 'rice-grains', icon: '🌾', sortOrder: 1 },
+  { name: 'Dals & Pulses', nameTe: 'పప్పులు', slug: 'dals-pulses', icon: '🫘', sortOrder: 2 },
+  { name: 'Flours & Rava', nameTe: 'పిండి & రవ్వ', slug: 'flours-rava', icon: '🥣', sortOrder: 3 },
+  { name: 'Spices & Masalas', nameTe: 'మసాలా దినుసులు', slug: 'spices', icon: '🌶️', sortOrder: 4 },
+  { name: 'Sugar, Salt & Essentials', nameTe: 'చక్కెర, ఉప్పు & నిత్యావసరాలు', slug: 'essentials', icon: '🧂', sortOrder: 5 },
+  { name: 'Dry Fruits & Nuts', nameTe: 'గింజలు', slug: 'nuts-seeds', icon: '🥜', sortOrder: 6 },
+];
+
+// [sku, name, nameTe, unit, mrp, price, categorySlug]
+export const products: [string, string, string, string, number, number, string][] = [
+  ['FM-RICE-1KG', 'Rice', 'బియ్యం', '1 kg', 70, 62, 'rice-grains'],
+  ['FM-TOOR-1KG', 'Red Gram / Toor Dal', 'కందిపప్పు', '1 kg', 180, 165, 'dals-pulses'],
+  ['FM-URAD-1KG', 'Black Gram / Urad Dal', 'మినపప్పు', '1 kg', 160, 145, 'dals-pulses'],
+  ['FM-MOONG-1KG', 'Green Gram / Moong Dal', 'పెసరపప్పు', '1 kg', 150, 135, 'dals-pulses'],
+  ['FM-CHANA-1KG', 'Bengal Gram / Chana Dal', 'శనగపప్పు', '1 kg', 110, 98, 'dals-pulses'],
+  ['FM-RCHANA-1KG', 'Roasted Bengal Gram', 'వేయించిన శనగపప్పు', '1 kg', 140, 125, 'dals-pulses'],
+  ['FM-ATTA-1KG', 'Wheat Flour', 'గోధుమ పిండి', '1 kg', 60, 52, 'flours-rava'],
+  ['FM-BESAN-500G', 'Gram Flour / Besan', 'శనగపిండి', '500 g', 60, 54, 'flours-rava'],
+  ['FM-WRAVA-1KG', 'Wheat Rava', 'గోధుమ రవ్వ', '1 kg', 65, 58, 'flours-rava'],
+  ['FM-URAVA-1KG', 'Rava / Upma Rava', 'ఉప్మా రవ్వ', '1 kg', 60, 54, 'flours-rava'],
+  ['FM-POHA-1KG', 'Flattened Rice / Poha', 'అటుకులు', '1 kg', 80, 70, 'rice-grains'],
+  ['FM-SAGO-100G', 'Sago', 'సగ్గుబియ్యం', '100 g', 20, 18, 'rice-grains'],
+  ['FM-SALT-1KG', 'Salt', 'ఉప్పు', '1 kg', 30, 26, 'essentials'],
+  ['FM-MUST-100G', 'Mustard Seeds', 'ఆవాలు', '100 g', 20, 18, 'spices'],
+  ['FM-CUMIN-100G', 'Cumin Seeds', 'జీలకర్ర', '100 g', 60, 52, 'spices'],
+  ['FM-CORI-250G', 'Coriander Seeds', 'ధనియాలు', '250 g', 50, 44, 'spices'],
+  ['FM-METHI-50G', 'Fenugreek Seeds', 'మెంతులు', '50 g', 12, 10, 'spices'],
+  ['FM-PEPPER-30G', 'Black Pepper', 'మిరియాలు', '30 g', 40, 35, 'spices'],
+  ['FM-CLOVE-30G', 'Cloves', 'లవంగాలు', '30 g', 50, 44, 'spices'],
+  ['FM-CINN-30G', 'Cinnamon', 'దాల్చిన చెక్క', '30 g', 30, 26, 'spices'],
+  ['FM-BAY-20G', 'Bay Leaf', 'బిర్యానీ ఆకు', '20 g', 15, 12, 'spices'],
+  ['FM-POPPY-50G', 'Poppy Seeds', 'గసగసాలు', '50 g', 120, 110, 'spices'],
+  ['FM-TAMA-250G', 'Tamarind', 'చింతపండు', '250 g', 60, 52, 'essentials'],
+  ['FM-SUGAR-1KG', 'Sugar', 'పంచదార / చక్కెర', '1 kg', 50, 46, 'essentials'],
+  ['FM-JAGG-500G', 'Jaggery', 'బెల్లం', '500 g', 45, 40, 'essentials'],
+  ['FM-PNUT-500G', 'Peanuts / Groundnuts', 'పల్లీలు / వేరుశనగ గుళ్ళు', '500 g', 80, 72, 'nuts-seeds'],
+  ['FM-SESAME-100G', 'Sesame Seeds', 'నువ్వులు', '100 g', 25, 22, 'nuts-seeds'],
+  ['FM-MISHRI-100G', 'Mishri / Rock Sugar', 'పటిక బెల్లం', '100 g', 20, 18, 'essentials'],
+  ['FM-BATASA-100G', 'Batasha (Sugar Drops)', 'బత్తాసులు', '100 g', 15, 13, 'essentials'],
+];
+
+export const DEFAULT_CATEGORY_SLUGS = categories.map((c) => c.slug);
+export const DEFAULT_PRODUCT_SKUS = products.map((p) => p[0]);

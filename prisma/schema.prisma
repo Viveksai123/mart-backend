@@ -31,6 +31,8 @@ enum OrderType {
 }
 
 enum OrderStatus {
+  /// Customer paid by UPI and sent UTR + screenshot; NOT an order until accounts approves the payment
+  PAYMENT_REVIEW
   PENDING
   CONFIRMED
   PACKED
@@ -454,7 +456,23 @@ model Payment {
   note         String?
   createdAt    DateTime      @default(now())
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order  Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  proofs PaymentProof[]
+}
+
+/// Payment screenshot uploaded by the customer. Private: stored in the database, served only to
+/// the customer and to accounts / super admin through an authenticated endpoint.
+model PaymentProof {
+  id        String   @id @default(cuid())
+  paymentId String
+  mime      String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
 }
 
 // ───────────────────────────── Commission Engine ─────────────────────────────

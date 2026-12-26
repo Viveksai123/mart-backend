@@ -29,6 +29,15 @@ export class CreateOrderDto {
   /** Delivery location pinned on the map – mandatory */
   @Type(() => Number) @IsNumber({}, { message: 'Please set your delivery location on the map' }) @Min(-90) @Max(90) latitude!: number;
   @Type(() => Number) @IsNumber({}, { message: 'Please set your delivery location on the map' }) @Min(-180) @Max(180) longitude!: number;
+
+  /** Pay-first (UPI): the payment reference and screenshot are sent together with the order */
+  @IsOptional() @Matches(/^[A-Za-z0-9]{8,30}$/, { message: 'Enter the 12-digit UPI reference (UTR) number from your payment app' }) utr?: string;
+  /** data:image/...;base64,… (compressed in the browser) */
+  @IsOptional() @IsString() @MaxLength(4_500_000) screenshot?: string;
+  /** Reference shown on the payment screen (from /orders/quote), used as the order number */
+  @IsOptional() @Matches(/^FM-\d{8}-[A-Z0-9]{3,10}$/) ref?: string;
+  /** Amount the customer paid (shown on the payment screen) – a mismatch is flagged for accounts */
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) paidAmount?: number;
 }
 
 /** Admin adds an extra item to an order that is not yet paid / packed */
@@ -40,6 +49,7 @@ export class AddOrderItemDto {
 
 export class SubmitPaymentDto {
   @Matches(/^[A-Za-z0-9]{8,30}$/, { message: 'Enter the 12-digit UPI reference (UTR) number from your payment app' }) utr!: string;
+  @IsString({ message: 'Attach the payment screenshot' }) @MaxLength(4_500_000) screenshot!: string;
 }
 
 export class VerifyPaymentDto {

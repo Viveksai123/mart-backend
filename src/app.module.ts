@@ -15,6 +15,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { LocationsModule } from './locations/locations.module';
 import { MailModule } from './mail/mail.module';
 import { ZonesModule } from './zones/zones.module';
+import { MaintenanceModule } from './maintenance/maintenance.module';
 import { OrdersModule } from './orders/orders.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ReportsModule } from './reports/reports.module';
@@ -47,6 +48,7 @@ import { HealthController } from './health.controller';
     DeliveriesModule,
     SupportModule,
     InventoryModule,
+    MaintenanceModule,
     ReportsModule,
   ],
   controllers: [HealthController],

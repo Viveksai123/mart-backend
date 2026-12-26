@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { OrderStatus, PaymentStatus, Role } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -15,6 +16,20 @@ export class OrdersController {
     return this.orders.create(u, dto);
   }
 
+  /** Exact amount to pay (validates cart, stock, zone, coupon) – shown before the customer pays */
+  @Post('quote')
+  quote(@CurrentUser() u: AuthUser, @Body() dto: CreateOrderDto) {
+    return this.orders.quote(u, dto);
+  }
+
+  /** Payment screenshot (private) */
+  @Get(':id/payment-proof')
+  async proof(@CurrentUser() u: AuthUser, @Param('id') id: string, @Res() res: Response) {
+    const p = await this.orders.proof(u, id);
+    res.set({ 'Content-Type': p.mime, 'Content-Length': String(p.size), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' });
+    res.end(p.data);
+  }
+
   /** My own orders as a customer */
   @Get('mine')
   mine(@CurrentUser() u: AuthUser) {
@@ -29,8 +44,10 @@ export class OrdersController {
     @Query('paymentStatus') paymentStatus?: PaymentStatus,
     @Query('q') q?: string,
     @Query('warehouseId') warehouseId?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
-    return this.orders.list(u, { status, paymentStatus, q, warehouseId });
+    return this.orders.list(u, { status, paymentStatus, q, warehouseId, page, pageSize });
   }
 
   @Get(':id')
@@ -40,7 +57,7 @@ export class OrdersController {
 
   @Post(':id/payment')
   submitPayment(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: SubmitPaymentDto) {
-    return this.orders.submitPayment(u, id, dto.utr);
+    return this.orders.submitPayment(u, id, dto.utr, dto.screenshot);
   }
 
   @Post(':id/cancel')

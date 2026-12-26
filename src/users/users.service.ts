@@ -6,6 +6,7 @@ import { SUPER_ADMIN_EMAIL } from '../common/constants';
 import { AuthUser } from '../common/types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminUpdateUserDto, RegisterCustomerDto } from './users.dto';
+import { pageArgs, paged } from '../common/paging';
 
 @Injectable()
 export class UsersService {
@@ -22,7 +23,7 @@ export class UsersService {
     return { referredById: actor.id };
   }
 
-  async list(actor: AuthUser, q?: string, role?: Role) {
+  async list(actor: AuthUser, q?: string, role?: Role, page?: string, pageSize?: string) {
     const where: Prisma.UserWhereInput = { AND: [await this.regionWhere(actor)] };
     if (role) (where.AND as Prisma.UserWhereInput[]).push({ role });
     if (q)
@@ -34,8 +35,9 @@ export class UsersService {
           { referralCode: { equals: q.toUpperCase() } },
         ],
       });
-    return this.prisma.user.findMany({
+    return paged(pageArgs(page, pageSize), () => this.prisma.user.count({ where }), (w) => this.prisma.user.findMany({
       where,
+      ...w,
       select: {
         ...USER_PUBLIC_SELECT,
         warehouseId: true,
@@ -44,8 +46,7 @@ export class UsersService {
         _count: { select: { orders: true, referrals: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 200,
-    });
+    }), 500);
   }
 
   async adminUpdate(actor: AuthUser, id: string, dto: AdminUpdateUserDto) {

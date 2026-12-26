@@ -15,12 +15,29 @@ import { isOrderWindowOpen } from '../common/order-window';
 import { ZonesService } from '../zones/zones.service';
 import { InvoiceService } from './invoice.service';
 import { CreateOrderDto } from './orders.dto';
+import { pageArgs, paged } from '../common/paging';
 
 type Tx = Prisma.TransactionClient;
 
+const MAX_PROOF_BYTES = 3 * 1024 * 1024;
+/** Accepts a data URL (JPEG / PNG / WebP) and checks the real file signature, not just the label */
+export function parseProof(dataUrl: string): { mime: string; data: Uint8Array<ArrayBuffer> } {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl ?? '');
+  if (!m) throw new BadRequestException('The payment screenshot must be a JPG, PNG or WebP image');
+  const data = Buffer.from(m[2], 'base64');
+  if (!data.length) throw new BadRequestException('The payment screenshot is empty');
+  if (data.length > MAX_PROOF_BYTES) throw new BadRequestException('The payment screenshot is too large (max 3 MB)');
+  const sig = data.subarray(0, 12);
+  const ok = m[1] === 'image/jpeg' ? sig[0] === 0xff && sig[1] === 0xd8
+    : m[1] === 'image/png' ? sig.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    : sig.subarray(0, 4).toString() === 'RIFF' && sig.subarray(8, 12).toString() === 'WEBP';
+  if (!ok) throw new BadRequestException('The payment screenshot is not a valid image');
+  return { mime: m[1], data: new Uint8Array(data) };
+}
+
 export const ORDER_INCLUDE = {
   items: true,
-  payments: { orderBy: { createdAt: 'desc' } },
+  payments: { orderBy: { createdAt: 'desc' }, include: { _count: { select: { proofs: true } } } },
   delivery: { include: { partner: { select: { id: true, name: true, phone: true } } } },
   user: { select: { id: true, name: true, email: true, phone: true } },
   createdBy: { select: { id: true, name: true, referralCode: true } },
@@ -35,6 +52,8 @@ export const ORDER_INCLUDE = {
 
 /** Allowed status transitions for staff */
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  // a payment request becomes an order only through verifyPayment (approve); staff can only close it
+  PAYMENT_REVIEW: [OrderStatus.CANCELLED],
   PENDING: [OrderStatus.CONFIRMED, OrderStatus.CANCELLED],
   CONFIRMED: [OrderStatus.PACKED, OrderStatus.CANCELLED],
   PACKED: [OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED],
@@ -57,7 +76,38 @@ export class OrdersService {
     private auth: AuthService,
   ) {}
 
+  /** Validate the cart and work out the exact amount, without creating anything */
+  async quote(actor: AuthUser, dto: CreateOrderDto) {
+    const p = await this.prepare(actor, dto);
+    return { subtotal: p.subtotal, discount: p.discount, deliveryFee: p.deliveryFee, total: p.total, pointsUsed: p.pointsUsed, ref: makeOrderNo() };
+  }
+
+  /**
+   * Pay-first flow: for UPI the customer pays the quoted amount, then sends the UTR + screenshot.
+   * That creates a PAYMENT REQUEST (status PAYMENT_REVIEW), not an order. It becomes an order
+   * (CONFIRMED) only when accounts approves the payment in verifyPayment().
+   */
   async create(actor: AuthUser, dto: CreateOrderDto) {
+    const isUpi = dto.paymentMethod === PaymentMethod.UPI;
+    let proof: { mime: string; data: Uint8Array<ArrayBuffer> } | null = null;
+    let utr: string | null = null;
+    if (isUpi) {
+      if (!dto.utr || !dto.screenshot) throw new BadRequestException('Pay first, then send the UTR number and the payment screenshot');
+      utr = dto.utr.trim().toUpperCase();
+      if (await this.prisma.payment.findFirst({ where: { utr } })) throw new BadRequestException('This UPI reference was already used for another order');
+      proof = parseProof(dto.screenshot);
+    }
+    const { customer, createdById, referrerId, group, lines, subtotal, couponCode, couponId, pointsUsed, discount, deliveryFee, total, deliveryMethod, pickupPointId, service, warehouseId } =
+      await this.prepare(actor, dto);
+    // Use the reference shown on the payment screen (customer typed it as the UPI note) if still free
+    const orderNo = dto.ref && !(await this.prisma.order.findUnique({ where: { orderNo: dto.ref } })) ? dto.ref : makeOrderNo();
+    const paidNote = isUpi && dto.paidAmount !== undefined && Math.abs(dto.paidAmount - total) > 0.5
+      ? `Customer says they paid ${dto.paidAmount.toFixed(2)} but the order total is ${total.toFixed(2)} – check the amount`
+      : null;
+    return this.persist(actor, dto, { customer, createdById, referrerId, group, lines, subtotal, couponCode, couponId, pointsUsed, discount, deliveryFee, total, deliveryMethod, pickupPointId, service, warehouseId, orderNo, utr, proof, paidNote });
+  }
+
+  private async prepare(actor: AuthUser, dto: CreateOrderDto) {
     // Who is the customer?
     let customerId = actor.id;
     let createdById: string | null = null;
@@ -161,7 +211,16 @@ export class OrdersService {
       : deliveryMethod !== 'DOORSTEP' ? Number(cfg.pickup_fee || 0)
       : subtotal - discount >= freeAbove ? 0 : deliveryFeeSetting;
     const total = round2(subtotal - discount + deliveryFee);
+    return { customer, createdById, referrerId, group, lines, subtotal, couponCode, couponId, pointsUsed, discount, deliveryFee, total, deliveryMethod, pickupPointId, service, warehouseId };
+  }
 
+  private async persist(
+    actor: AuthUser,
+    dto: CreateOrderDto,
+    c: Awaited<ReturnType<OrdersService['prepare']>> & { orderNo: string; utr: string | null; proof: { mime: string; data: Uint8Array<ArrayBuffer> } | null; paidNote: string | null },
+  ) {
+    const { customer, createdById, referrerId, group, lines, subtotal, couponCode, couponId, pointsUsed, discount, deliveryFee, total, deliveryMethod, pickupPointId, service, warehouseId } = c;
+    const isUpi = dto.paymentMethod === PaymentMethod.UPI;
     const order = await this.prisma.$transaction(async (tx) => {
       for (const l of lines) {
         // atomic stock check & decrement (prevents overselling)
@@ -183,7 +242,9 @@ export class OrdersService {
 
       const o = await tx.order.create({
         data: {
-          orderNo: makeOrderNo(),
+          orderNo: c.orderNo,
+          status: isUpi ? OrderStatus.PAYMENT_REVIEW : OrderStatus.PENDING,
+          paymentStatus: isUpi ? PaymentStatus.SUBMITTED : PaymentStatus.PENDING,
           userId: customer.id,
           createdById,
           referrerId,
@@ -219,7 +280,14 @@ export class OrdersService {
               total: l.total,
             })),
           },
-          payments: { create: { method: dto.paymentMethod, amount: total } },
+          payments: {
+            create: {
+              method: dto.paymentMethod,
+              amount: total,
+              ...(isUpi ? { utr: c.utr, status: PaymentStatus.SUBMITTED, note: c.paidNote } : {}),
+              ...(c.proof ? { proofs: { create: { mime: c.proof.mime, size: c.proof.data.length, data: c.proof.data } } } : {}),
+            },
+          },
         },
       });
       await tx.stockMovement.createMany({
@@ -243,6 +311,16 @@ export class OrdersService {
       await this.auth.linkPhone(customer.id, dto.phone).catch(() => undefined);
     void this.invoices.sendOrderReceived(order.id);
     return this.get(actor, order.id);
+  }
+
+  /** Latest payment screenshot – only the customer, accounts and the super admin may see it */
+  async proof(actor: AuthUser, id: string) {
+    const order = await this.get(actor, id);
+    const own = order.userId === actor.id || order.createdById === actor.id;
+    if (!own && !([Role.SUPER_ADMIN, Role.ACCOUNTS_MANAGER] as Role[]).includes(actor.role)) throw new ForbiddenException('Not allowed to view payment proofs');
+    const proof = await this.prisma.paymentProof.findFirst({ where: { payment: { orderId: id } }, orderBy: { createdAt: 'desc' } });
+    if (!proof) throw new NotFoundException('No screenshot uploaded');
+    return proof;
   }
 
   /** Which orders can this staff member see? */
@@ -270,9 +348,10 @@ export class OrdersService {
     }
   }
 
-  async list(actor: AuthUser, f: { status?: OrderStatus; paymentStatus?: PaymentStatus; q?: string; mine?: boolean; warehouseId?: string }) {
+  async list(actor: AuthUser, f: { status?: OrderStatus; paymentStatus?: PaymentStatus; q?: string; mine?: boolean; warehouseId?: string; page?: string; pageSize?: string }) {
     const and: Prisma.OrderWhereInput[] = [f.mine ? { userId: actor.id } : await this.scope(actor)];
     if (f.status) and.push({ status: f.status });
+    else if (!f.mine && !f.paymentStatus) and.push({ status: { not: OrderStatus.PAYMENT_REVIEW } });
     if (f.paymentStatus) and.push({ paymentStatus: f.paymentStatus });
     if (f.warehouseId) and.push({ warehouseId: f.warehouseId === 'none' ? null : f.warehouseId });
     if (f.q)
@@ -281,20 +360,24 @@ export class OrdersService {
           { orderNo: { contains: f.q, mode: 'insensitive' } },
           { customerName: { contains: f.q, mode: 'insensitive' } },
           { phone: { contains: f.q } },
+          { user: { email: { contains: f.q, mode: 'insensitive' } } },
+          { invoiceNo: { contains: f.q, mode: 'insensitive' } },
+          { payments: { some: { utr: { contains: f.q.toUpperCase() } } } },
         ],
       });
-    return this.prisma.order.findMany({
-      where: { AND: and },
+    const where: Prisma.OrderWhereInput = { AND: and };
+    return paged(pageArgs(f.page, f.pageSize), () => this.prisma.order.count({ where }), (w) => this.prisma.order.findMany({
+      where,
+      ...w,
       include: {
-        items: true, delivery: { include: { partner: { select: { name: true } } } }, village: true, payments: { orderBy: { createdAt: 'desc' }, take: 1 },
+        items: true, delivery: { include: { partner: { select: { name: true } } } }, village: true, payments: { orderBy: { createdAt: 'desc' }, take: 1, include: { _count: { select: { proofs: true } } } },
         user: { select: { id: true, name: true, email: true } },
         zone: { select: { id: true, name: true } },
         pickupPoint: { select: { id: true, name: true, type: true } },
         warehouse: { select: { id: true, name: true, code: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 300,
-    });
+    }), 300);
   }
 
   async get(actor: AuthUser, id: string) {
@@ -306,16 +389,27 @@ export class OrdersService {
     return order;
   }
 
-  async submitPayment(actor: AuthUser, id: string, utr: string) {
+  /** Re-send UTR + screenshot (e.g. after accounts rejected the first one) */
+  async submitPayment(actor: AuthUser, id: string, utr: string, screenshot: string) {
     const order = await this.get(actor, id);
+    if (order.userId !== actor.id && order.createdById !== actor.id) throw new ForbiddenException('Only the customer can send the payment details');
     if (order.paymentMethod !== PaymentMethod.UPI) throw new BadRequestException('This is a Cash on Delivery order');
     if (order.paymentStatus === PaymentStatus.PAID) throw new BadRequestException('Payment already verified');
     if (order.status === OrderStatus.CANCELLED) throw new BadRequestException('Order is cancelled');
     const dup = await this.prisma.payment.findFirst({ where: { utr: utr.toUpperCase(), orderId: { not: id } } });
     if (dup) throw new BadRequestException('This UPI reference was already used for another order');
+    const proof = parseProof(screenshot);
+    const payment = order.payments[0];
+    if (!payment) throw new BadRequestException('No payment found for this order');
     await this.prisma.$transaction([
-      this.prisma.payment.updateMany({ where: { orderId: id, status: { in: [PaymentStatus.PENDING, PaymentStatus.SUBMITTED, PaymentStatus.FAILED] } }, data: { utr: utr.toUpperCase(), status: PaymentStatus.SUBMITTED } }),
-      this.prisma.order.update({ where: { id }, data: { paymentStatus: PaymentStatus.SUBMITTED } }),
+      this.prisma.payment.update({
+        where: { id: payment.id },
+        data: { utr: utr.toUpperCase(), status: PaymentStatus.SUBMITTED, note: null, proofs: { create: { mime: proof.mime, size: proof.data.length, data: proof.data } } },
+      }),
+      this.prisma.order.update({
+        where: { id },
+        data: { paymentStatus: PaymentStatus.SUBMITTED, ...(order.status === OrderStatus.PENDING ? { status: OrderStatus.PAYMENT_REVIEW } : {}) },
+      }),
     ]);
     await this.audit.log(actor.id, 'SUBMIT_PAYMENT', 'Order', id, { utr });
     return this.get(actor, id);
@@ -334,7 +428,8 @@ export class OrdersService {
         where: { id },
         data: {
           paymentStatus: approve ? PaymentStatus.PAID : PaymentStatus.FAILED,
-          ...(approve && order.status === OrderStatus.PENDING ? { status: OrderStatus.CONFIRMED } : {}),
+          // approving the payment is what turns the request into a real order
+          ...(approve && ([OrderStatus.PAYMENT_REVIEW, OrderStatus.PENDING] as OrderStatus[]).includes(order.status) ? { status: OrderStatus.CONFIRMED } : {}),
         },
       });
       if (approve) await this.engine.processCompletedOrder(tx, id);
@@ -452,7 +547,10 @@ export class OrdersService {
   async cancelByCustomer(actor: AuthUser, id: string) {
     const order = await this.prisma.order.findUnique({ where: { id } });
     if (!order || order.userId !== actor.id) throw new NotFoundException('Order not found');
-    if (!([OrderStatus.PENDING, OrderStatus.CONFIRMED] as OrderStatus[]).includes(order.status))
+    // money already sent and being checked → accounts must decide (and refund if needed)
+    if (order.status === OrderStatus.PAYMENT_REVIEW && order.paymentStatus === PaymentStatus.SUBMITTED)
+      throw new BadRequestException('Your payment is being checked. Please raise a complaint if you want to cancel, so we can refund you.');
+    if (!([OrderStatus.PAYMENT_REVIEW, OrderStatus.PENDING, OrderStatus.CONFIRMED] as OrderStatus[]).includes(order.status))
       throw new BadRequestException('This order is already packed. Please raise a complaint instead.');
     await this.prisma.$transaction(async (tx) => {
       await this.restock(tx, id, actor.id, 'Cancelled by customer');

@@ -13,8 +13,8 @@ export class UsersController {
 
   @Roles(Role.DISTRICT_MANAGER, Role.MANDAL_COORDINATOR, Role.VILLAGE_COORDINATOR, Role.SALES_ASSOCIATE, Role.ACCOUNTS_MANAGER)
   @Get()
-  list(@CurrentUser() user: AuthUser, @Query('q') q?: string, @Query('role') role?: Role) {
-    return this.users.list(user, q, role);
+  list(@CurrentUser() user: AuthUser, @Query('q') q?: string, @Query('role') role?: Role, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    return this.users.list(user, q, role, page, pageSize);
   }
 
   @Roles(Role.SUPER_ADMIN)
