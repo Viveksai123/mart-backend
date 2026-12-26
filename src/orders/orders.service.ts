@@ -10,7 +10,15 @@ import { makeOrderNo, round2, toNum } from '../common/utils';
 import { CouponsService } from '../coupons/coupons.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
-import { CreateOrderDto } from './orders.dto';
+import { isOrderWindowOpen } from '../common/order-window';
+import { CreateOrderDto, DeliveryMethod } from './orders.dto';
+
+/** Delivery method is kept as a readable prefix on the order notes (no schema change needed) */
+const DELIVERY_LABEL: Record<DeliveryMethod, string> = {
+  DOORSTEP: '',
+  COLLECTION: '[Collection point]',
+  SHOP_PICKUP: '[Shop pickup]',
+};
 
 type Tx = Prisma.TransactionClient;
 
@@ -59,6 +67,16 @@ export class OrdersService {
     }
     const customer = await this.prisma.user.findUnique({ where: { id: customerId } });
     if (!customer || !customer.isActive) throw new BadRequestException('Customer not found');
+
+    // Business-plan rules: order window, payment method, delivery method
+    const cfg = await this.settings.getAll();
+    if (cfg.order_window_enforced === 'true' && actor.role !== Role.SUPER_ADMIN && !isOrderWindowOpen(cfg.order_days, cfg.order_cutoff_time))
+      throw new BadRequestException('Orders are closed right now. Please order during the weekly order window shown on the website.');
+    if (dto.paymentMethod === PaymentMethod.COD && cfg.cod_enabled !== 'true')
+      throw new BadRequestException('Please pay by UPI. Cash on Delivery is not available.');
+    const deliveryMethod = dto.deliveryMethod ?? 'DOORSTEP';
+    if (deliveryMethod === 'COLLECTION' && cfg.collection_enabled !== 'true') throw new BadRequestException('Collection point pickup is not available');
+    if (deliveryMethod === 'SHOP_PICKUP' && cfg.shop_pickup_enabled !== 'true') throw new BadRequestException('Shop pickup is not available');
 
     // Referral attribution: the associate who placed the order, else the customer's referrer.
     let referrerId: string | null = createdById ?? customer.referredById;
@@ -113,7 +131,9 @@ export class OrdersService {
     const deliveryFeeSetting = await this.settings.num('delivery_fee');
     const freeAbove = await this.settings.num('free_delivery_above');
     // Group orders are delivered together to the village – no per-family delivery fee
-    const deliveryFee = group || subtotal - discount >= freeAbove ? 0 : deliveryFeeSetting;
+    const deliveryFee = group ? 0
+      : deliveryMethod !== 'DOORSTEP' ? Number(cfg.pickup_fee || 0)
+      : subtotal - discount >= freeAbove ? 0 : deliveryFeeSetting;
     const total = round2(subtotal - discount + deliveryFee);
 
     const order = await this.prisma.$transaction(async (tx) => {
@@ -155,7 +175,7 @@ export class OrdersService {
           addressLine: dto.addressLine,
           pincode: dto.pincode,
           villageId: dto.villageId || group?.villageId || customer.villageId,
-          notes: dto.notes,
+          notes: [DELIVERY_LABEL[deliveryMethod], dto.notes].filter(Boolean).join(' ') || null,
           items: {
             create: lines.map((l) => ({
               productId: l.product.id,

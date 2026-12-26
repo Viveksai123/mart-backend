@@ -51,7 +51,9 @@ export class CommissionEngine {
     };
 
     // 1. Customer referrer / sales associate (never the buyer themself)
-    if (order.referrerId && order.referrerId !== order.userId) {
+    // Disabled by default: the business plan forbids recruitment-linked payouts until legal review.
+    const referralRewardsOn = (await this.settings.getAll()).referral_rewards_enabled === 'true';
+    if (referralRewardsOn && order.referrerId && order.referrerId !== order.userId) {
       const ref = await tx.user.findUnique({ where: { id: order.referrerId } });
       if (ref?.isActive) pct(CommissionType.REFERRAL, ref.id, `Referral on order ${order.orderNo}`);
     }

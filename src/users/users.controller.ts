@@ -29,6 +29,12 @@ export class UsersController {
     return this.users.registerCustomer(user, dto);
   }
 
+  /** Any logged-in user: who invited me, and the families I invited (no earnings data) */
+  @Get('me/community')
+  community(@CurrentUser() user: AuthUser) {
+    return this.users.community(user.id);
+  }
+
   @Public()
   @Get('referral/:code')
   referral(@Param('code') code: string) {

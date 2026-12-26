@@ -1,13 +1,16 @@
 import { OrderStatus, PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
-  ArrayMinSize, IsArray, IsBoolean, IsEnum, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested,
+  ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 
 export class OrderItemInput {
   @IsString() productId!: string;
   @IsInt() @Min(1) @Max(100) qty!: number;
 }
+
+export const DELIVERY_METHODS = ['DOORSTEP', 'COLLECTION', 'SHOP_PICKUP'] as const;
+export type DeliveryMethod = (typeof DELIVERY_METHODS)[number];
 
 export class CreateOrderDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OrderItemInput) items!: OrderItemInput[];
@@ -23,6 +26,8 @@ export class CreateOrderDto {
   /** Sales associate / coordinator placing the order on behalf of a customer */
   @IsOptional() @IsString() customerId?: string;
   @IsOptional() @IsString() groupOrderId?: string;
+  /** Doorstep, village collection point or partner shop pickup (stored as a note prefix) */
+  @IsOptional() @IsIn(DELIVERY_METHODS) deliveryMethod?: DeliveryMethod;
 }
 
 export class SubmitPaymentDto {

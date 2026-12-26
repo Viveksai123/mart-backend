@@ -101,4 +101,32 @@ export class UsersService {
     if (!u || !u.isActive) throw new NotFoundException('Referral code not found');
     return { name: u.name, referralCode: u.referralCode, role: u.role };
   }
+
+  async community(userId: string) {
+    const me = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: {
+        referredBy: { select: { name: true, referralCode: true, village: { select: { name: true } } } },
+        referrals: {
+          where: { isActive: true },
+          select: { id: true, name: true, createdAt: true, village: { select: { name: true } }, _count: { select: { orders: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 500,
+        },
+      },
+    });
+    const members = me.referrals.map((r) => ({
+      id: r.id,
+      name: r.name,
+      village: r.village?.name ?? null,
+      joinedAt: r.createdAt,
+      hasOrdered: r._count.orders > 0,
+    }));
+    return {
+      referredBy: me.referredBy ? { name: me.referredBy.name, referralCode: me.referredBy.referralCode, village: me.referredBy.village?.name ?? null } : null,
+      total: members.length,
+      ordered: members.filter((m) => m.hasOrdered).length,
+      members,
+    };
+  }
 }
