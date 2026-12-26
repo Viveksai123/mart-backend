@@ -3,7 +3,7 @@ import { OrderStatus, PaymentStatus, Role } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types';
-import { CreateOrderDto, SubmitPaymentDto, UpdateStatusDto, VerifyPaymentDto } from './orders.dto';
+import { AddOrderItemDto, CreateOrderDto, SubmitPaymentDto, UpdateStatusDto, VerifyPaymentDto } from './orders.dto';
 import { OrdersService } from './orders.service';
 
 @Controller('orders')
@@ -28,8 +28,9 @@ export class OrdersController {
     @Query('status') status?: OrderStatus,
     @Query('paymentStatus') paymentStatus?: PaymentStatus,
     @Query('q') q?: string,
+    @Query('warehouseId') warehouseId?: string,
   ) {
-    return this.orders.list(u, { status, paymentStatus, q });
+    return this.orders.list(u, { status, paymentStatus, q, warehouseId });
   }
 
   @Get(':id')
@@ -51,6 +52,18 @@ export class OrdersController {
   @Post(':id/verify-payment')
   verify(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: VerifyPaymentDto) {
     return this.orders.verifyPayment(u, id, dto.approve, dto.note);
+  }
+
+  @Roles(Role.WAREHOUSE_MANAGER, Role.ACCOUNTS_MANAGER)
+  @Post(':id/items')
+  addItem(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: AddOrderItemDto) {
+    return this.orders.addItem(u, id, dto.productId, dto.qty, dto.note);
+  }
+
+  @Roles(Role.ACCOUNTS_MANAGER)
+  @Post(':id/invoice')
+  resendInvoice(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.orders.resendInvoice(u, id);
   }
 
   @Roles(Role.WAREHOUSE_MANAGER, Role.ACCOUNTS_MANAGER)

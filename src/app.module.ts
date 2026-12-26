@@ -13,6 +13,8 @@ import { DeliveriesModule } from './deliveries/deliveries.module';
 import { GroupsModule } from './groups/groups.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { LocationsModule } from './locations/locations.module';
+import { MailModule } from './mail/mail.module';
+import { ZonesModule } from './zones/zones.module';
 import { OrdersModule } from './orders/orders.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ReportsModule } from './reports/reports.module';
@@ -31,6 +33,8 @@ import { HealthController } from './health.controller';
     }),
     PrismaModule,
     AuditModule,
+    MailModule,
+    ZonesModule,
     SettingsModule,
     AuthModule,
     UsersModule,

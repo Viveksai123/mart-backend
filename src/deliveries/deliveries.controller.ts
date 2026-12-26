@@ -1,7 +1,7 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Patch, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus, Role } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsBoolean, IsDateString, IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -17,6 +17,8 @@ class AssignDto {
 }
 class DeliveryUpdateDto {
   @IsEnum(DeliveryStatus) status!: DeliveryStatus;
+  /** Partner: "I handed it over" – the admin then confirms DELIVERED */
+  @IsOptional() @IsBoolean() reportDelivered?: boolean;
   @IsOptional() @IsString() notes?: string;
 }
 
@@ -24,19 +26,31 @@ class DeliveryUpdateDto {
 export class DeliveriesController {
   constructor(private prisma: PrismaService, private orders: OrdersService, private audit: AuditService) {}
 
+  /** Delivery partners with their zones; ?orderId= returns only those who cover that order's zone */
   @Roles(Role.WAREHOUSE_MANAGER)
   @Get('partners')
-  partners() {
-    return this.prisma.user.findMany({ where: { role: Role.DELIVERY_PARTNER, isActive: true }, select: { id: true, name: true, phone: true } });
+  async partners(@Query('orderId') orderId?: string) {
+    let zoneId: string | null = null;
+    if (orderId) zoneId = (await this.prisma.order.findUnique({ where: { id: orderId }, select: { zoneId: true } }))?.zoneId ?? null;
+    return this.prisma.user.findMany({
+      where: { role: Role.DELIVERY_PARTNER, isActive: true, ...(zoneId ? { deliveryZones: { some: { id: zoneId } } } : {}) },
+      select: { id: true, name: true, phone: true, deliveryZones: { select: { id: true, name: true } } },
+      orderBy: { name: 'asc' },
+    });
   }
 
   @Roles(Role.WAREHOUSE_MANAGER)
   @Get()
-  all() {
+  async all(@CurrentUser() u: AuthUser) {
+    const me = await this.prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { warehouseId: true } });
     return this.prisma.delivery.findMany({
+      where: u.role === Role.WAREHOUSE_MANAGER && me.warehouseId ? { order: { warehouseId: me.warehouseId } } : {},
       orderBy: { createdAt: 'desc' },
       take: 300,
-      include: { partner: { select: { name: true, phone: true } }, order: { select: { orderNo: true, customerName: true, addressLine: true, status: true, total: true } } },
+      include: {
+        partner: { select: { name: true, phone: true } },
+        order: { select: { orderNo: true, customerName: true, addressLine: true, status: true, total: true, latitude: true, longitude: true, zone: { select: { name: true } }, warehouse: { select: { code: true } } } },
+      },
     });
   }
 
@@ -59,8 +73,19 @@ export class DeliveriesController {
       throw new BadRequestException('Only confirmed or packed orders can be dispatched');
     if (order.paymentMethod === PaymentMethod.UPI && order.paymentStatus !== PaymentStatus.PAID)
       throw new BadRequestException('Verify the UPI payment before dispatching');
-    const partner = await this.prisma.user.findFirst({ where: { id: dto.partnerId, role: Role.DELIVERY_PARTNER, isActive: true } });
+    // A warehouse manager can only dispatch their own warehouse's orders
+    if (u.role === Role.WAREHOUSE_MANAGER) {
+      const me = await this.prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { warehouseId: true } });
+      if (me.warehouseId && order.warehouseId !== me.warehouseId) throw new ForbiddenException('This order belongs to another warehouse');
+    }
+    const partner = await this.prisma.user.findFirst({
+      where: { id: dto.partnerId, role: Role.DELIVERY_PARTNER, isActive: true },
+      include: { deliveryZones: { select: { id: true } } },
+    });
     if (!partner) throw new BadRequestException('Select a valid delivery partner');
+    // Delivery partners deliver only in the zones they are linked to
+    if (order.zoneId && !partner.deliveryZones.some((z) => z.id === order.zoneId))
+      throw new BadRequestException(`${partner.name} is not linked to this order's delivery zone. Link them in Members or pick another partner.`);
     const data = {
       partnerId: dto.partnerId,
       scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : undefined,
@@ -77,13 +102,23 @@ export class DeliveriesController {
     return d;
   }
 
-  /** Delivery partner updates status (DELIVERED triggers COD collection + commissions) */
+  /**
+   * Partner: Picked up / Could not deliver / report handed over.
+   * Only the admin confirms DELIVERED – that records COD cash and releases commissions + credits.
+   */
   @Roles(Role.DELIVERY_PARTNER, Role.WAREHOUSE_MANAGER)
   @Patch(':id')
   async update(@Param('id') id: string, @Body() dto: DeliveryUpdateDto, @CurrentUser() u: AuthUser) {
     const d = await this.prisma.delivery.findUniqueOrThrow({ where: { id } });
     if (u.role === Role.DELIVERY_PARTNER && d.partnerId !== u.id) throw new ForbiddenException();
     if (d.status === DeliveryStatus.DELIVERED) throw new BadRequestException('Already delivered');
+    if (dto.status === DeliveryStatus.DELIVERED && u.role !== Role.SUPER_ADMIN)
+      throw new ForbiddenException('Only the admin can mark an order as delivered. Use “Handed over” to report it.');
+    if (dto.reportDelivered) {
+      await this.prisma.delivery.update({ where: { id }, data: { reportedAt: new Date(), status: DeliveryStatus.PICKED, notes: dto.notes ?? d.notes } });
+      await this.audit.log(u.id, 'DELIVERY_REPORTED', 'Delivery', id, dto);
+      return this.prisma.delivery.findUnique({ where: { id }, include: { order: true } });
+    }
     await this.prisma.$transaction(async (tx) => {
       if (dto.status === DeliveryStatus.DELIVERED) {
         await tx.delivery.update({ where: { id }, data: { notes: dto.notes ?? d.notes } });

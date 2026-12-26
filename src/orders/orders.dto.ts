@@ -1,16 +1,13 @@
-import { OrderStatus, PaymentMethod } from '@prisma/client';
+import { DeliveryMethod, OrderStatus, PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
-  ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested,
+  ArrayMinSize, IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 
 export class OrderItemInput {
   @IsString() productId!: string;
   @IsInt() @Min(1) @Max(100) qty!: number;
 }
-
-export const DELIVERY_METHODS = ['DOORSTEP', 'COLLECTION', 'SHOP_PICKUP'] as const;
-export type DeliveryMethod = (typeof DELIVERY_METHODS)[number];
 
 export class CreateOrderDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OrderItemInput) items!: OrderItemInput[];
@@ -26,8 +23,19 @@ export class CreateOrderDto {
   /** Sales associate / coordinator placing the order on behalf of a customer */
   @IsOptional() @IsString() customerId?: string;
   @IsOptional() @IsString() groupOrderId?: string;
-  /** Doorstep, village collection point or partner shop pickup (stored as a note prefix) */
-  @IsOptional() @IsIn(DELIVERY_METHODS) deliveryMethod?: DeliveryMethod;
+  @IsOptional() @IsEnum(DeliveryMethod) deliveryMethod?: DeliveryMethod;
+  /** Required for collection point / shop pickup */
+  @IsOptional() @IsString() pickupPointId?: string;
+  /** Delivery location pinned on the map – mandatory */
+  @Type(() => Number) @IsNumber({}, { message: 'Please set your delivery location on the map' }) @Min(-90) @Max(90) latitude!: number;
+  @Type(() => Number) @IsNumber({}, { message: 'Please set your delivery location on the map' }) @Min(-180) @Max(180) longitude!: number;
+}
+
+/** Admin adds an extra item to an order that is not yet paid / packed */
+export class AddOrderItemDto {
+  @IsString() productId!: string;
+  @IsInt() @Min(1) @Max(100) qty!: number;
+  @IsOptional() @IsString() @MaxLength(200) note?: string;
 }
 
 export class SubmitPaymentDto {

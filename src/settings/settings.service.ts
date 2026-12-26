@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   welcome_kit_required: 'false',
   // Referral / multi-level rewards – OFF until direct-selling counsel approves
   referral_rewards_enabled: 'false',
+  delivery_zones_only: 'true',
   // Consumer-protection details shown in the footer
   seller_name: '',
   support_email: '',
@@ -71,7 +72,7 @@ export class SettingsService {
       throw new BadRequestException('Order days must be numbers 0–6 separated by commas (0 = Sunday)');
     if (values.order_cutoff_time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(values.order_cutoff_time))
       throw new BadRequestException('Cutoff time must look like 21:00');
-    for (const k of ['cod_enabled', 'collection_enabled', 'shop_pickup_enabled', 'order_window_enforced', 'welcome_kit_required', 'referral_rewards_enabled'])
+    for (const k of ['cod_enabled', 'collection_enabled', 'shop_pickup_enabled', 'order_window_enforced', 'welcome_kit_required', 'referral_rewards_enabled', 'delivery_zones_only'])
       if (values[k] !== undefined && !['true', 'false'].includes(values[k])) throw new BadRequestException(`${k} must be true or false`);
     if (values.upi_id && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(values.upi_id.trim()))
       throw new BadRequestException('Enter a valid UPI ID, e.g. familymart@okaxis');

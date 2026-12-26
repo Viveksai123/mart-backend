@@ -1,8 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  GroupOrderStatus, OrderStatus, OrderType, PaymentMethod, PaymentStatus, Prisma, Role, StockMovementType,
+  DeliveryMethod, GroupOrderStatus, OrderStatus, OrderType, PaymentMethod, PaymentStatus, Prisma, Role, StockMovementType,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { AuthService } from '../auth/auth.service';
 import { CommissionEngine } from '../commissions/commission-engine.service';
 import { STAFF_ROLES } from '../common/constants';
 import { AuthUser } from '../common/types';
@@ -11,14 +12,9 @@ import { CouponsService } from '../coupons/coupons.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { isOrderWindowOpen } from '../common/order-window';
-import { CreateOrderDto, DeliveryMethod } from './orders.dto';
-
-/** Delivery method is kept as a readable prefix on the order notes (no schema change needed) */
-const DELIVERY_LABEL: Record<DeliveryMethod, string> = {
-  DOORSTEP: '',
-  COLLECTION: '[Collection point]',
-  SHOP_PICKUP: '[Shop pickup]',
-};
+import { ZonesService } from '../zones/zones.service';
+import { InvoiceService } from './invoice.service';
+import { CreateOrderDto } from './orders.dto';
 
 type Tx = Prisma.TransactionClient;
 
@@ -32,6 +28,9 @@ export const ORDER_INCLUDE = {
   village: { include: { mandal: { include: { district: true } } } },
   groupOrder: { select: { id: true, name: true, code: true } },
   returns: true,
+  zone: { select: { id: true, name: true } },
+  warehouse: { select: { id: true, name: true, code: true } },
+  pickupPoint: { select: { id: true, name: true, type: true, address: true, latitude: true, longitude: true, phone: true, hours: true } },
 } satisfies Prisma.OrderInclude;
 
 /** Allowed status transitions for staff */
@@ -53,6 +52,9 @@ export class OrdersService {
     private coupons: CouponsService,
     private engine: CommissionEngine,
     private audit: AuditService,
+    private zones: ZonesService,
+    private invoices: InvoiceService,
+    private auth: AuthService,
   ) {}
 
   async create(actor: AuthUser, dto: CreateOrderDto) {
@@ -74,9 +76,33 @@ export class OrdersService {
       throw new BadRequestException('Orders are closed right now. Please order during the weekly order window shown on the website.');
     if (dto.paymentMethod === PaymentMethod.COD && cfg.cod_enabled !== 'true')
       throw new BadRequestException('Please pay by UPI. Cash on Delivery is not available.');
-    const deliveryMethod = dto.deliveryMethod ?? 'DOORSTEP';
-    if (deliveryMethod === 'COLLECTION' && cfg.collection_enabled !== 'true') throw new BadRequestException('Collection point pickup is not available');
-    if (deliveryMethod === 'SHOP_PICKUP' && cfg.shop_pickup_enabled !== 'true') throw new BadRequestException('Shop pickup is not available');
+    const deliveryMethod: DeliveryMethod = dto.deliveryMethod ?? DeliveryMethod.DOORSTEP;
+    let warehouseId: string | null = null;
+    if (deliveryMethod === DeliveryMethod.COLLECTION && cfg.collection_enabled !== 'true') throw new BadRequestException('Collection point pickup is not available');
+    if (deliveryMethod === DeliveryMethod.SHOP_PICKUP && cfg.shop_pickup_enabled !== 'true') throw new BadRequestException('Shop pickup is not available');
+
+    // Location is mandatory; check the service zone / pickup point on the server (the UI is not trusted)
+    const service = await this.zones.check(dto.latitude, dto.longitude);
+    let pickupPointId: string | null = null;
+    if (service.status === 'not_serviceable')
+      throw new BadRequestException(service.reason === 'no_zones'
+        ? 'Delivery zones are not set up yet. Please try again later.'
+        : 'Sorry, we deliver only inside our delivery zones. This location is outside them.');
+    if (service.status === 'serviceable' && !service.methods.includes(deliveryMethod))
+      throw new BadRequestException('This delivery option is not available at your location. Please choose another one.');
+    if (deliveryMethod !== DeliveryMethod.DOORSTEP) {
+      const options = deliveryMethod === DeliveryMethod.COLLECTION ? service.collectionPoints : service.shops;
+      if (service.status === 'serviceable' || dto.pickupPointId) {
+        const chosen = options.find((p) => p.id === dto.pickupPointId);
+        if (!chosen) throw new BadRequestException('Please choose a pickup point near you.');
+        pickupPointId = chosen.id;
+      }
+    }
+    // Route the order to the warehouse that serves the customer's zone (or the pickup point's zone)
+    const zoneForWarehouse = service.zone?.id
+      ?? (pickupPointId ? (await this.prisma.pickupPoint.findUnique({ where: { id: pickupPointId }, select: { zoneId: true } }))?.zoneId : null);
+    if (zoneForWarehouse)
+      warehouseId = (await this.prisma.zone.findUnique({ where: { id: zoneForWarehouse }, select: { warehouseId: true } }))?.warehouseId ?? null;
 
     // Referral attribution: the associate who placed the order, else the customer's referrer.
     let referrerId: string | null = createdById ?? customer.referredById;
@@ -175,7 +201,13 @@ export class OrdersService {
           addressLine: dto.addressLine,
           pincode: dto.pincode,
           villageId: dto.villageId || group?.villageId || customer.villageId,
-          notes: [DELIVERY_LABEL[deliveryMethod], dto.notes].filter(Boolean).join(' ') || null,
+          notes: dto.notes || null,
+          deliveryMethod,
+          pickupPointId,
+          zoneId: service.zone?.id ?? null,
+          warehouseId,
+          latitude: dto.latitude,
+          longitude: dto.longitude,
           items: {
             create: lines.map((l) => ({
               productId: l.product.id,
@@ -194,18 +226,33 @@ export class OrdersService {
         data: lines.map((l) => ({ productId: l.product.id, type: StockMovementType.OUT, qty: l.qty, reason: 'Order', refId: o.id, userId: actor.id })),
       });
       // Save address on profile for next time
-      if (!customer.addressLine || !customer.phone)
-        await tx.user.update({ where: { id: customer.id }, data: { addressLine: customer.addressLine ?? dto.addressLine, phone: customer.phone ?? dto.phone, pincode: customer.pincode ?? dto.pincode } });
+      if (!customer.addressLine || !customer.phone || customer.latitude === null)
+        await tx.user.update({
+          where: { id: customer.id },
+          data: {
+            addressLine: customer.addressLine ?? dto.addressLine, phone: customer.phone ?? dto.phone, pincode: customer.pincode ?? dto.pincode,
+            latitude: customer.latitude ?? dto.latitude, longitude: customer.longitude ?? dto.longitude,
+          },
+        });
       return o;
     });
 
     await this.audit.log(actor.id, 'CREATE', 'Order', order.id, { orderNo: order.orderNo, total });
+    // First order: remember the mobile number as an (unverified) phone identity for future phone login
+    if (!createdById && !(await this.prisma.authIdentity.count({ where: { userId: customer.id, provider: 'PHONE' } })))
+      await this.auth.linkPhone(customer.id, dto.phone).catch(() => undefined);
+    void this.invoices.sendOrderReceived(order.id);
     return this.get(actor, order.id);
   }
 
   /** Which orders can this staff member see? */
   async scope(actor: AuthUser): Promise<Prisma.OrderWhereInput> {
-    if ([Role.SUPER_ADMIN, Role.ACCOUNTS_MANAGER, Role.WAREHOUSE_MANAGER].includes(actor.role as never)) return {};
+    if ([Role.SUPER_ADMIN, Role.ACCOUNTS_MANAGER].includes(actor.role as never)) return {};
+    if (actor.role === Role.WAREHOUSE_MANAGER) {
+      // A manager linked to a warehouse sees only that warehouse's orders; unlinked = head office (all)
+      const me = await this.prisma.user.findUniqueOrThrow({ where: { id: actor.id }, select: { warehouseId: true } });
+      return me.warehouseId ? { warehouseId: me.warehouseId } : {};
+    }
     const me = await this.prisma.user.findUniqueOrThrow({ where: { id: actor.id } });
     switch (actor.role) {
       case Role.DISTRICT_MANAGER:
@@ -223,10 +270,11 @@ export class OrdersService {
     }
   }
 
-  async list(actor: AuthUser, f: { status?: OrderStatus; paymentStatus?: PaymentStatus; q?: string; mine?: boolean }) {
+  async list(actor: AuthUser, f: { status?: OrderStatus; paymentStatus?: PaymentStatus; q?: string; mine?: boolean; warehouseId?: string }) {
     const and: Prisma.OrderWhereInput[] = [f.mine ? { userId: actor.id } : await this.scope(actor)];
     if (f.status) and.push({ status: f.status });
     if (f.paymentStatus) and.push({ paymentStatus: f.paymentStatus });
+    if (f.warehouseId) and.push({ warehouseId: f.warehouseId === 'none' ? null : f.warehouseId });
     if (f.q)
       and.push({
         OR: [
@@ -237,7 +285,13 @@ export class OrdersService {
       });
     return this.prisma.order.findMany({
       where: { AND: and },
-      include: { items: true, delivery: { include: { partner: { select: { name: true } } } }, village: true, payments: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      include: {
+        items: true, delivery: { include: { partner: { select: { name: true } } } }, village: true, payments: { orderBy: { createdAt: 'desc' }, take: 1 },
+        user: { select: { id: true, name: true, email: true } },
+        zone: { select: { id: true, name: true } },
+        pickupPoint: { select: { id: true, name: true, type: true } },
+        warehouse: { select: { id: true, name: true, code: true } },
+      },
       orderBy: { createdAt: 'desc' },
       take: 300,
     });
@@ -286,10 +340,15 @@ export class OrdersService {
       if (approve) await this.engine.processCompletedOrder(tx, id);
     });
     await this.audit.log(actor.id, approve ? 'VERIFY_PAYMENT' : 'REJECT_PAYMENT', 'Order', id, { note });
-    return this.get(actor, id);
+    // Invoice is issued once the payment is verified
+    const invoice = approve ? await this.invoices.issueAndSend(id) : null;
+    return { ...(await this.get(actor, id)), invoice };
   }
 
   async updateStatus(actor: AuthUser, id: string, status: OrderStatus, note?: string) {
+    await this.get(actor, id); // visibility (warehouse managers: own warehouse only)
+    if (status === OrderStatus.DELIVERED && actor.role !== Role.SUPER_ADMIN)
+      throw new ForbiddenException('Only the admin can mark an order as delivered');
     const order = await this.prisma.order.findUniqueOrThrow({ where: { id } });
     if (!TRANSITIONS[order.status].includes(status))
       throw new BadRequestException(`Cannot change order from ${order.status} to ${status}`);
@@ -315,6 +374,66 @@ export class OrdersService {
       await tx.order.update({ where: { id }, data: { status } });
     });
     await this.audit.log(actor.id, `STATUS_${status}`, 'Order', id, { from: order.status, note });
+    // Cash-on-delivery orders get their invoice when delivered (UPI orders already got it at verification)
+    if (status === OrderStatus.DELIVERED && order.paymentMethod === PaymentMethod.COD) await this.invoices.issueAndSend(id);
+    return this.get(actor, id);
+  }
+
+  /** Admin: (re)send the invoice email – only for paid orders */
+  async resendInvoice(actor: AuthUser, id: string) {
+    const order = await this.prisma.order.findUniqueOrThrow({ where: { id } });
+    if (order.paymentStatus !== PaymentStatus.PAID) throw new BadRequestException('The invoice is issued after the payment is verified');
+    const r = await this.invoices.issueAndSend(id);
+    await this.audit.log(actor.id, 'SEND_INVOICE', 'Order', id, { sent: r.sent, to: r.to, reason: r.reason });
+    return r;
+  }
+
+  /**
+   * Admin adds an extra item (e.g. the customer phoned for more). Allowed only before payment is
+   * submitted/verified and before packing, so the customer always pays the final, correct total.
+   */
+  async addItem(actor: AuthUser, id: string, productId: string, qty: number, note?: string) {
+    await this.get(actor, id);
+    const order = await this.prisma.order.findUnique({ where: { id }, include: { items: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (!([OrderStatus.PENDING, OrderStatus.CONFIRMED] as OrderStatus[]).includes(order.status))
+      throw new BadRequestException('Items can only be added before the order is packed');
+    if (!([PaymentStatus.PENDING, PaymentStatus.FAILED] as PaymentStatus[]).includes(order.paymentStatus))
+      throw new BadRequestException(order.paymentStatus === PaymentStatus.SUBMITTED
+        ? 'The customer already submitted a payment for the old total. Reject or verify it first.'
+        : 'This order is already paid. Create a new order for the extra item.');
+    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    if (!product || !product.isActive) throw new BadRequestException('Product not available');
+    const price = order.groupOrderId && product.groupPrice ? toNum(product.groupPrice) : toNum(product.price);
+
+    await this.prisma.$transaction(async (tx) => {
+      const res = await tx.product.updateMany({ where: { id: product.id, stock: { gte: qty } }, data: { stock: { decrement: qty } } });
+      if (res.count === 0) throw new BadRequestException(`Only ${product.stock} left for ${product.name}`);
+      const existing = order.items.find((i) => i.productId === product.id && toNum(i.price) === price);
+      if (existing) {
+        const newQty = existing.qty + qty;
+        await tx.orderItem.update({ where: { id: existing.id }, data: { qty: newQty, total: round2(newQty * price) } });
+      } else {
+        await tx.orderItem.create({ data: { orderId: id, productId: product.id, name: product.name, unit: product.unit, qty, mrp: product.mrp, price, total: round2(qty * price) } });
+      }
+      await tx.stockMovement.create({ data: { productId: product.id, type: StockMovementType.OUT, qty, reason: 'Extra item added by admin', refId: id, userId: actor.id } });
+
+      // Recalculate totals with the same delivery rules as checkout
+      const items = await tx.orderItem.findMany({ where: { orderId: id } });
+      const subtotal = round2(items.reduce((s, i) => s + toNum(i.total), 0));
+      const discount = toNum(order.discount);
+      const cfg = await this.settings.getAll();
+      const deliveryFee = order.groupOrderId ? 0
+        : order.deliveryMethod !== DeliveryMethod.DOORSTEP ? Number(cfg.pickup_fee || 0)
+        : subtotal - discount >= Number(cfg.free_delivery_above) ? 0 : Number(cfg.delivery_fee);
+      const total = round2(subtotal - discount + deliveryFee);
+      await tx.order.update({
+        where: { id },
+        data: { subtotal, deliveryFee, total, notes: [order.notes, `Admin added ${qty} × ${product.name}${note ? ` (${note})` : ''}`].filter(Boolean).join('\n') },
+      });
+      await tx.payment.updateMany({ where: { orderId: id, status: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED] } }, data: { amount: total } });
+    });
+    await this.audit.log(actor.id, 'ADD_ITEM', 'Order', id, { productId, qty, note });
     return this.get(actor, id);
   }
 

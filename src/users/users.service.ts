@@ -36,7 +36,13 @@ export class UsersService {
       });
     return this.prisma.user.findMany({
       where,
-      select: { ...USER_PUBLIC_SELECT, _count: { select: { orders: true, referrals: true } } },
+      select: {
+        ...USER_PUBLIC_SELECT,
+        warehouseId: true,
+        warehouse: { select: { id: true, name: true, code: true } },
+        deliveryZones: { select: { id: true, name: true, color: true } },
+        _count: { select: { orders: true, referrals: true } },
+      },
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
@@ -47,7 +53,15 @@ export class UsersService {
     if (!user) throw new NotFoundException('User not found');
     if (user.email === SUPER_ADMIN_EMAIL && (dto.role && dto.role !== Role.SUPER_ADMIN || dto.isActive === false))
       throw new ForbiddenException('The main admin account cannot be changed');
-    const data: Prisma.UserUncheckedUpdateInput = { ...dto } as Prisma.UserUncheckedUpdateInput;
+    const { zoneIds, ...rest } = dto;
+    const data: Prisma.UserUncheckedUpdateInput = { ...rest } as Prisma.UserUncheckedUpdateInput;
+    if (dto.warehouseId === '') data.warehouseId = null;
+    if (dto.warehouseId && !(await this.prisma.warehouse.findUnique({ where: { id: dto.warehouseId } }))) throw new BadRequestException('Warehouse not found');
+    if (zoneIds) {
+      const found = await this.prisma.zone.count({ where: { id: { in: zoneIds } } });
+      if (found !== new Set(zoneIds).size) throw new BadRequestException('Unknown delivery zone');
+      (data as Prisma.UserUpdateInput).deliveryZones = { set: zoneIds.map((id) => ({ id })) };
+    }
     // keep the region hierarchy consistent
     if (dto.villageId) {
       const v = await this.prisma.village.findUnique({ where: { id: dto.villageId }, include: { mandal: true } });

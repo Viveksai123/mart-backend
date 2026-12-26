@@ -1,5 +1,5 @@
 import { Role } from '@prisma/client';
-import { IsBoolean, IsEmail, IsEnum, IsNumber, IsOptional, IsString, Length, Matches, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsEnum, IsNumber, IsOptional, IsString, Length, Matches, Min } from 'class-validator';
 
 export class AdminUpdateUserDto {
   @IsOptional() @IsEnum(Role) role?: Role;
@@ -10,6 +10,10 @@ export class AdminUpdateUserDto {
   @IsOptional() @IsNumber() @Min(0) monthlyTarget?: number | null;
   @IsOptional() @IsString() @Length(2, 80) name?: string;
   @IsOptional() @Matches(/^[6-9]\d{9}$/) phone?: string;
+  /** Warehouse managers: their warehouse (null = head office) */
+  @IsOptional() @IsString() warehouseId?: string | null;
+  /** Delivery partners: zones they deliver in (replaces the list) */
+  @IsOptional() @IsArray() @IsString({ each: true }) zoneIds?: string[];
 }
 
 /** Sales associate / coordinator registers a customer (who can later log in with this Google email) */
